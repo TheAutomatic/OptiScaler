@@ -3294,6 +3294,35 @@ struct ImGuiTableSettings
     ImGuiTableColumnSettings*   GetColumnSettings()     { return (ImGuiTableColumnSettings*)(this + 1); }
 };
 
+// OPTISCALER_I18N: Optional zero-overhead UI text translation hooks (nullptr when disabled).
+struct ImGuiTextTranslateHooks
+{
+    bool (*TranslateText)(const char* text, const char* text_end, bool hide_text_after_hash,
+                          const char** out_begin, const char** out_end);
+    const char* (*TranslateFormat)(const char* fmt, bool* out_suppress_result);
+    void (*PushSuppress)();
+    void (*PopSuppress)();
+};
+
+// OPTISCALER_I18N: RAII guard to suppress nested text translation inside already-translated scopes.
+struct ImGuiTextTranslateSuppressGuard
+{
+    const ImGuiTextTranslateHooks* Hooks;
+    explicit ImGuiTextTranslateSuppressGuard(const ImGuiTextTranslateHooks* hooks, bool active = true)
+        : Hooks(active && hooks && hooks->PushSuppress && hooks->PopSuppress ? hooks : NULL)
+    {
+        if (Hooks)
+            Hooks->PushSuppress();
+    }
+    ~ImGuiTextTranslateSuppressGuard()
+    {
+        if (Hooks)
+            Hooks->PopSuppress();
+    }
+    ImGuiTextTranslateSuppressGuard(const ImGuiTextTranslateSuppressGuard&) = delete;
+    ImGuiTextTranslateSuppressGuard& operator=(const ImGuiTextTranslateSuppressGuard&) = delete;
+};
+
 //-----------------------------------------------------------------------------
 // [SECTION] ImGui internal API
 // No guarantee of forward compatibility here!
@@ -3403,6 +3432,36 @@ namespace ImGui
     // Localization
     IMGUI_API void          LocalizeRegisterEntries(const ImGuiLocEntry* entries, int count);
     inline const char*      LocalizeGetMsg(ImGuiLocKey key) { ImGuiContext& g = *GImGui; const char* msg = g.LocalizationTable[key]; return msg ? msg : "*Missing Text*"; }
+    // OPTISCALER_I18N: Optional zero-overhead UI text translation hooks
+    IMGUI_API void          SetTextTranslateHooks(const ImGuiTextTranslateHooks* hooks);
+    IMGUI_API const ImGuiTextTranslateHooks* GetTextTranslateHooks();
+    inline bool             TranslateTextHook(const char*& text, const char*& text_end, bool hide_text_after_hash)
+    {
+        const ImGuiTextTranslateHooks* hooks = GetTextTranslateHooks();
+        if (!hooks || !hooks->TranslateText || !text)
+            return false;
+        if (text_end ? (text >= text_end || *text == '\0') : (*text == '\0'))
+            return false;
+        if (hide_text_after_hash && text[0] == '#' && (text_end ? (text + 1 < text_end && text[1] == '#') : (text[1] == '#')))
+            return false;
+        const char* tr_begin = NULL;
+        const char* tr_end = NULL;
+        if (!hooks->TranslateText(text, text_end, hide_text_after_hash, &tr_begin, &tr_end) || !tr_begin)
+            return false;
+        text = tr_begin;
+        text_end = tr_end;
+        return true;
+    }
+    inline const char*      TranslateFormatHook(const char* fmt, bool* out_suppress_result)
+    {
+        if (out_suppress_result)
+            *out_suppress_result = false;
+        const ImGuiTextTranslateHooks* hooks = GetTextTranslateHooks();
+        if (hooks && hooks->TranslateFormat && fmt)
+            if (const char* tr = hooks->TranslateFormat(fmt, out_suppress_result))
+                return tr;
+        return fmt;
+    }
 
     // Scrolling
     IMGUI_API void          SetScrollX(ImGuiWindow* window, float scroll_x);

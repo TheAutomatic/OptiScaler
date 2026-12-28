@@ -169,6 +169,10 @@ void ImGui::TextEx(const char* text, const char* text_end, ImGuiTextFlags flags)
     if (text == text_end)
         text = text_end = "";
 
+    // OPTISCALER_I18N: Translate whole text before multi-line splitting and suppress nested CalcTextSize/RenderText* calls.
+    TranslateTextHook(text, text_end, false);
+    ImGuiTextTranslateSuppressGuard translate_suppress(GetTextTranslateHooks(), text_end ? (text < text_end && *text != '\0') : (*text != '\0'));
+
     // Calculate length
     const char* text_begin = text;
     if (text_end == NULL)
@@ -285,8 +289,13 @@ void ImGui::TextV(const char* fmt, va_list args)
     if (window->SkipItems)
         return;
 
+    // OPTISCALER_I18N: Translate format string before formatting; suppress formatted output unless pass-through (e.g. "%s").
+    bool suppress_result = false;
+    fmt = TranslateFormatHook(fmt, &suppress_result);
+
     const char* text, *text_end;
     ImFormatStringToTempBufferV(&text, &text_end, fmt, args);
+    ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks(), suppress_result);
     TextEx(text, text_end, ImGuiTextFlags_NoWidthForLargeClippedText);
 }
 
@@ -399,9 +408,17 @@ void ImGui::LabelTextV(const char* label, const char* fmt, va_list args)
     const ImGuiStyle& style = g.Style;
     const float w = CalcItemWidth();
 
+    // OPTISCALER_I18N: Translate format string before formatting; suppress only value_text, keep label translatable.
+    bool suppress_value = false;
+    fmt = TranslateFormatHook(fmt, &suppress_value);
+
     const char* value_text_begin, *value_text_end;
     ImFormatStringToTempBufferV(&value_text_begin, &value_text_end, fmt, args);
-    const ImVec2 value_size = CalcTextSize(value_text_begin, value_text_end, false);
+    ImVec2 value_size;
+    {
+        ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks(), suppress_value);
+        value_size = CalcTextSize(value_text_begin, value_text_end, false);
+    }
     const ImVec2 label_size = CalcTextSize(label, NULL, true);
 
     const ImVec2 pos = window->DC.CursorPos;
@@ -412,7 +429,10 @@ void ImGui::LabelTextV(const char* label, const char* fmt, va_list args)
         return;
 
     // Render
-    RenderTextClipped(value_bb.Min + style.FramePadding, value_bb.Max, value_text_begin, value_text_end, &value_size, ImVec2(0.0f, 0.0f));
+    {
+        ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks(), suppress_value);
+        RenderTextClipped(value_bb.Min + style.FramePadding, value_bb.Max, value_text_begin, value_text_end, &value_size, ImVec2(0.0f, 0.0f));
+    }
     if (label_size.x > 0.0f)
         RenderText(ImVec2(value_bb.Max.x + style.ItemInnerSpacing.x, value_bb.Min.y + style.FramePadding.y), label);
 }
@@ -435,8 +455,13 @@ void ImGui::BulletTextV(const char* fmt, va_list args)
     ImGuiContext& g = *GImGui;
     const ImGuiStyle& style = g.Style;
 
+    // OPTISCALER_I18N: Translate format string before formatting; suppress formatted output unless pass-through.
+    bool suppress_result = false;
+    fmt = TranslateFormatHook(fmt, &suppress_result);
+
     const char* text_begin, *text_end;
     ImFormatStringToTempBufferV(&text_begin, &text_end, fmt, args);
+    ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks(), suppress_result);
     const ImVec2 label_size = CalcTextSize(text_begin, text_end, false);
     const ImVec2 total_size = ImVec2(g.FontSize + (label_size.x > 0.0f ? (label_size.x + style.FramePadding.x * 2) : 0.0f), label_size.y);  // Empty text doesn't add padding
     ImVec2 pos = window->DC.CursorPos;
@@ -3482,17 +3507,23 @@ bool ImGui::SliderScalar(const char* label, ImGuiDataType data_type, void* p_dat
     if (format == NULL)
         format = DataTypeGetInfo(data_type)->PrintFmt;
 
+    // OPTISCALER_I18N: Translate display format before modern width measurement and value rendering;
+    // keep SliderBehavior and TempInputScalar on the original format.
+    bool suppress_value = false;
+    const char* display_format = TranslateFormatHook(format, &suppress_value);
+
     // [ModernTheme] The value is shown next to the track instead of over it
     const bool modern_theme = ModernTheme::IsActive();
     ImRect track_bb = frame_bb;
     if (modern_theme)
     {
+        ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks(), suppress_value); // OPTISCALER_I18N
         const void* values[] = { p_min, p_max, p_data };
         float value_width = 0.0f;
         for (const void* value : values)
         {
             char buf[64];
-            const char* buf_end = buf + DataTypeFormatString(buf, IM_ARRAYSIZE(buf), data_type, value, format);
+            const char* buf_end = buf + DataTypeFormatString(buf, IM_ARRAYSIZE(buf), data_type, value, display_format);
             value_width = ImMax(value_width, CalcTextSize(buf, buf_end).x);
         }
         track_bb = ModernTheme::SliderTrack(id, frame_bb, value_width);
@@ -3551,13 +3582,16 @@ bool ImGui::SliderScalar(const char* label, ImGuiDataType data_type, void* p_dat
 
     // Display value using user-provided display format so user can add prefix/suffix/decorations to the value.
     char value_buf[64];
-    const char* value_buf_end = value_buf + DataTypeFormatString(value_buf, IM_ARRAYSIZE(value_buf), data_type, p_data, format);
+    const char* value_buf_end = value_buf + DataTypeFormatString(value_buf, IM_ARRAYSIZE(value_buf), data_type, p_data, display_format);
     if (g.LogEnabled)
         LogSetNextTextDecoration("{", "}");
-    if (modern_theme)
-        RenderTextClipped(ImVec2(track_bb.Max.x + ModernTheme::Units(6.0f), frame_bb.Min.y + style.FramePadding.y), frame_bb.Max + ImVec2(ModernTheme::Units(1.0f), 0.0f), value_buf, value_buf_end, NULL); // The value ends at the frame, its etched highlight one unit after it
-    else
-        RenderTextClipped(frame_bb.Min, frame_bb.Max, value_buf, value_buf_end, NULL, ImVec2(0.5f, 0.5f));
+    {
+        ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks(), suppress_value); // OPTISCALER_I18N
+        if (modern_theme)
+            RenderTextClipped(ImVec2(track_bb.Max.x + ModernTheme::Units(6.0f), frame_bb.Min.y + style.FramePadding.y), frame_bb.Max + ImVec2(ModernTheme::Units(1.0f), 0.0f), value_buf, value_buf_end, NULL); // The value ends at the frame, its etched highlight one unit after it
+        else
+            RenderTextClipped(frame_bb.Min, frame_bb.Max, value_buf, value_buf_end, NULL, ImVec2(0.5f, 0.5f));
+    }
 
     if (label_size.x > 0.0f)
         RenderText(ImVec2(frame_bb.Max.x + style.ItemInnerSpacing.x, frame_bb.Min.y + style.FramePadding.y), label);
@@ -4898,7 +4932,10 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
         // Find initial scroll position for right alignment
         state->Scroll = ImVec2(0.0f, 0.0f);
         if (flags & ImGuiInputTextFlags_ElideLeft)
+        {
+            ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks()); // OPTISCALER_I18N
             state->Scroll.x += ImMax(0.0f, CalcTextSize(buf).x - frame_size.x + style.FramePadding.x * 2.0f);
+        }
 
         // Recycle existing cursor/selection/undo stack but clamp position
         // Note a single mouse click will override the cursor/position immediately by calling stb_textedit_click handler.
@@ -5670,7 +5707,10 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
         {
             // Find render position for right alignment
             if (flags & ImGuiInputTextFlags_ElideLeft)
+            {
+                ImGuiTextTranslateSuppressGuard suppress(GetTextTranslateHooks()); // OPTISCALER_I18N
                 draw_pos.x = ImMin(draw_pos.x, frame_bb.Max.x - CalcTextSize(buf_display, NULL).x - style.FramePadding.x);
+            }
 
             const ImVec2 draw_scroll = /*state ? ImVec2(state->Scroll.x, 0.0f) :*/ ImVec2(0.0f, 0.0f); // Preserve scroll when inactive?
             ImU32 col = modern_disabled ? ModernTheme::GetColor(ModernTheme::Color::Shadow) : GetColorU32(is_displaying_hint ? ImGuiCol_TextDisabled : ImGuiCol_Text);
@@ -6895,9 +6935,9 @@ bool ImGui::TreeNodeBehavior(ImGuiID id, ImGuiTreeNodeFlags flags, const char* l
     const bool display_frame = (flags & ImGuiTreeNodeFlags_Framed) != 0;
     const ImVec2 padding = (display_frame || (flags & ImGuiTreeNodeFlags_FramePadding)) ? style.FramePadding : ImVec2(style.FramePadding.x, ImMin(window->DC.CurrLineTextBaseOffset, style.FramePadding.y));
 
-    if (!label_end)
-        label_end = FindRenderedTextEnd(label);
-    const ImVec2 label_size = CalcTextSize(label, label_end, false);
+    // OPTISCALER_I18N: Preserve ## suffix when label_end is NULL so context-qualified keys work.
+    const bool hide_text_after_hash = (label_end == NULL);
+    const ImVec2 label_size = CalcTextSize(label, label_end, hide_text_after_hash);
 
     const float text_offset_x = g.FontSize + (display_frame ? padding.x * 3 : padding.x * 2);   // Collapsing arrow width + Spacing
     const float text_offset_y = ImMax(padding.y, window->DC.CurrLineTextBaseOffset);            // Latch before ItemSize changes it
@@ -7171,7 +7211,7 @@ bool ImGui::TreeNodeBehavior(ImGuiID id, ImGuiTreeNodeFlags flags, const char* l
         if (display_frame)
             RenderTextClipped(text_pos, frame_bb.Max, label, label_end, &label_size);
         else
-            RenderText(text_pos, label, label_end, false);
+            RenderText(text_pos, label, label_end, hide_text_after_hash); // OPTISCALER_I18N
 
         if (span_all_columns_label)
             TablePopBackgroundChannel();
